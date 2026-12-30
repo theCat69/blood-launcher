@@ -37,6 +37,7 @@ Change the shortcut in System Settings → Shortcuts → "Lanceur Blood".
 `main.blood` runs the window, `panel.blood` draws it, `apps.blood` reads the installed apps,
 `search.blood` ranks them, `icons.blood` finds icons and `native/render-icons.c` draws them into a
 cache. `vendor/` holds Blood's own `ui` packages, because Blood refuses to build a downloaded
-package with headers from the home folder.
+package with headers from the home folder. One change there: `shadow_rounded_box` in
+`ui/linux/shaders.wgsl.inc`, which drew a visible step at the corners of soft shadows.
 
 Set `LAUNCHER_LOG=1` to print the time of each start-up step.

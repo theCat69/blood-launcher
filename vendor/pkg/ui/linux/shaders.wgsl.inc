@@ -153,9 +153,8 @@ fn poly_erf(x: f32) -> f32 {
     return s * y;
 }
 
-// Analytical Gaussian-convolved rounded box shadow. Straight edges stay flush with the box
-// (half-plane erf at signed distance d); rounded corners add a 3-point tangential Gauss-Hermite
-// curvature correction for the corner arc, smoothed into the straight-edge segments.
+// Gaussian-blurred rounded box. Changed for the launcher: the original estimated the corners and
+// showed a step where they meet the straight edges.
 fn shadow_rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32, sigma: f32, sharp: bool) -> f32 {
     let s = max(sigma * 0.5, 0.5);
     let inv_s = 1.0 / (1.41421356 * s);
@@ -166,22 +165,22 @@ fn shadow_rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32, sigma: f32, sh
         let gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
         return clamp(gx * gy, 0.0, 1.0);
     }
+    // Exact along x, summed over 8 slices along y.
     let rad = clamp(r, 0.0, min(half_size.x, half_size.y));
-    let q = qa - (half_size - vec2<f32>(rad));
-    let qp = max(q, vec2<f32>(0.0));
-    let d = length(qp) + min(max(q.x, q.y), 0.0) - rad;
-    let base = 0.5 * (1.0 - poly_erf(d * inv_s));
-    let delta = 3.0 * s * s / (2.0 * max(rad, 1e-3));
-    let arc = 0.6666667 * base + 0.3333333 * (0.5 * (1.0 - poly_erf((d + delta) * inv_s)));
-    var corner_w = 0.0;
-    if (q.x > 0.0 && q.y > 0.0) {
-        corner_w = 1.0;
-    } else if (q.y > 0.0) {
-        corner_w = clamp(0.5 + q.x * (0.5 / s), 0.0, 1.0);
-    } else if (q.x > 0.0) {
-        corner_w = clamp(0.5 + q.y * (0.5 / s), 0.0, 1.0);
+    let from_y = max(-half_size.y, qa.y - 3.0 * s);
+    let to_y = min(half_size.y, qa.y + 3.0 * s);
+    if (to_y <= from_y) { return 0.0; }
+    let step_y = (to_y - from_y) / 8.0;
+    var sum = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let y = from_y + (f32(i) + 0.5) * step_y;
+        let into = max(abs(y) - (half_size.y - rad), 0.0);
+        let half_x = half_size.x - rad + sqrt(max(rad * rad - into * into, 0.0));
+        let across = 0.5 * (poly_erf((half_x - qa.x) * inv_s) + poly_erf((half_x + qa.x) * inv_s));
+        let away = (y - qa.y) / s;
+        sum += across * exp(-0.5 * away * away);
     }
-    return clamp(mix(base, arc, corner_w), 0.0, 1.0);
+    return clamp(sum * step_y / (s * 2.50662827), 0.0, 1.0);
 }
 
 // Continuous Apple-style squircle SDF: gentle p=2.7 superellipse for cards/panes, blending
