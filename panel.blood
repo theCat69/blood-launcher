@@ -108,7 +108,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 priv fn draw_search(s: State, mut v: ui.View<Msg>) {
     let box = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
-    let lens = v.style(text_style(20.0, REGULAR, MUTED))
     // Without a colour the field shows its hint in the muted one.
     let field = ui.Style { font: ui.Font.sized(21.0, REGULAR), caret_ink: .Some(ink(YELLOW)), pad: ui.Insets.xy(0.0, 11.0) }
     if s.query != "" { field.color = .Some(ink(BRIGHT)) }
