@@ -41,6 +41,14 @@ priv fn open_window() -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
     })
 }
 
+/// Registers Inter from the `fonts` folder beside the program.
+priv fn load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.sys.Process, std.sys.Stdio } {
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    for (face, file) in [(REGULAR, "Regular"), (MEDIUM, "Medium"), (SEMIBOLD, "SemiBold")] {
+        if !sh.font(face, "${here}/fonts/Inter-${file}.ttf", 0) { std.sys.Stdio.eprintln("launcher: missing font Inter-${file}.ttf") }
+    }
+}
+
 /// Uploads the icons of the rows on screen. True when there was something new.
 priv fn upload_shown(mut sh: ui.Window, mut s: State, cache: IconCache) -> bool needs { ui.WindowHost } {
     let fresh = false
@@ -84,6 +92,8 @@ priv fn show(mut sh: ui.Window, mut s: State, move cache: IconCache, listener: s
             drawn += 1
             if drawn == 1 {
                 log("shown")
+                s.shown = true
+                w.invalidate()
                 w.input_with(mut s, .Focus { id: field_id() }, draw, on)
                 if needs_icons(s, cache) {
                     waiting = .Some(modified_at(cache_path()))
@@ -103,15 +113,17 @@ priv fn show(mut sh: ui.Window, mut s: State, move cache: IconCache, listener: s
         open = sh.poll_inputs_with(if frames > 0 { 1 } else { 100 }, mut into, mut w, mut s, text, draw, on)
         if asked_to_close(listener) { open = false }
     }
-    log("closed query=${s.query}")
+    log("closed frames=${drawn} query=${s.query}")
 }
 
 /// Draws the settled panel off-screen and saves it as a PNG.
-priv fn render(mut s: State, file: str) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+priv fn render(mut s: State, file: str) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let sh = ui.Window.open(1920.0, 1080.0, "launcher", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
     defer sh.close()
     let w = ui.Scene.open<Msg>(128, 1920.0, 1080.0)
+    load_fonts(mut sh)
+    s.shown = true
     w.prefer(.Instant)
     let _ = upload_shown(mut sh, mut s, load_cache())
     for _ in 0..4u64 {
@@ -138,6 +150,7 @@ priv fn run_panel(frames: u64) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.
     log("loaded ${s.apps.len()} apps")
     let sh = open_window()
     if !sh.is_open() { return 2 }
+    load_fonts(mut sh)
     log("window")
     show(mut sh, mut s, move cache, listener, frames)
     sh.close()

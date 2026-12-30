@@ -196,3 +196,20 @@ test "the icon cache is read back, and a damaged one is ignored" {
     let _ = bytes.pop()?
     assert parse_cache(move bytes).slots.len() == 0
 }
+
+priv fn highlighted(name: str, query: str) -> str {
+    let out = ""
+    for p in name_parts(name, query) { out.push(if p.hit { "[${name[p.from..p.to]}]" } else { name[p.from..p.to].clone() }) }
+    out
+}
+
+test "the letters that matched are highlighted" {
+    assert highlighted("Éditeur de texte", "edi") == "[Édi]teur de texte"
+    assert highlighted("Éditeur de texte", "texte ed") == "[Éd]iteur de [texte]"
+    assert highlighted("Visual Studio Code", "vsc") == "[V]isual [S]tudio [C]ode"
+    assert highlighted("Firefox", "fox") == "Fire[fox]"
+    assert highlighted("Firefox", "ffx") == "[F]ire[f]o[x]"
+    assert highlighted("Cœur", "coe") == "[Cœ]ur"
+    assert highlighted("Dolphin", "fichier") == "Dolphin"
+    assert highlighted("Dolphin", "") == "Dolphin"
+}

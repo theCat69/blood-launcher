@@ -99,3 +99,61 @@ pub fn record_use(mut uses: Map<str, Use>, id: str, now: i64) needs { std.sys.En
     std.sys.write_text("${path}.new", show_uses(uses))?
     std.sys.Fs.rename("${path}.new", path)?
 }
+
+/// Part of a name: the bytes `from..to`, and whether the query matched them.
+@derive(Copy, Eq, Show)
+pub struct Part { pub from: u64, pub to: u64, pub hit: bool }
+
+/// Splits `name` into the parts that `query` matched and the rest, to highlight them.
+pub fn name_parts(name: str, query: str) -> Vec<Part> {
+    // Folding can change lengths, so keep the character each folded byte came from.
+    let folded = ""
+    let owner: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for c in name.chars() {
+        push_folded(mut folded, c)
+        while owner.len() < folded.len() { owner.push(starts.len()) }
+        starts.push(at)
+        at += 1
+        while at < name.len() && !name.is_char_boundary(at) { at += 1 }
+    }
+    let marked = Vec.filled<bool>(starts.len(), false)
+    for t in fold(query).split(" ") {
+        if t == "" { continue }
+        for b in matched_bytes(folded, t) { marked[owner[b]] = true }
+    }
+    let out: Vec<Part> = []
+    for i in 0..starts.len() {
+        let to = if i + 1 < starts.len() { starts[i + 1] } else { name.len() }
+        if out.len() > 0 && out[out.len() - 1].hit == marked[i] { out[out.len() - 1].to = to }
+        else { out.push(Part { from: starts[i], to, hit: marked[i] }) }
+    }
+    out
+}
+
+/// Where `term` matches, in the same order of preference as `term_score`.
+priv fn matched_bytes(folded: str, term: str) -> Vec<u64> {
+    let run: Option<u64> = .None
+    let word_starts: Vec<u64> = []
+    for i in 0..folded.len() {
+        if is_word_byte(folded.byte(i)) && (i == 0 || !is_word_byte(folded.byte(i - 1))) {
+            word_starts.push(i)
+            if run is .None && folded[i..folded.len()].starts_with(term) { run = .Some(i) }
+        }
+    }
+    let out: Vec<u64> = []
+    if run is .None && term.len() > 1 && word_starts.len() >= term.len() {
+        for i in 0..term.len() { if folded.byte(word_starts[i]) == term.byte(i) { out.push(word_starts[i]) } }
+        if out.len() == term.len() { return out }
+        out.clear()
+    }
+    if run is .None { run = try { folded.find(term)? }.ok() }
+    if run is .Some(from) {
+        for i in from..from + term.len() { out.push(i) }
+    } else if term.len() >= 3 {
+        let m = fuzzy.Matcher.new(.Sensitive)
+        if m.match_indices(std.bytes.of_str(term), std.bytes.of_str(folded)) is .Some(hit) { out = hit.positions.clone() }
+    }
+    out
+}

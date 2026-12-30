@@ -6,7 +6,7 @@ pub const ROWS: u64 = 8
 priv const ROW_H: f32 = 52.0
 
 @derive(Eq, Show)
-pub enum Msg { Query(str), Up, Down, Pick(u64), Open, Close, Ignore }
+pub enum Msg { Query(str), Up, Down, PageUp, PageDown, Scroll(f32), Pick(u64), Open, Close, Ignore }
 
 pub struct State {
     pub apps: Vec<App>
@@ -21,6 +21,10 @@ pub struct State {
     pub top: u64 = 0
     /// Uploaded icons, one per app; none until the app is first shown.
     pub images: Vec<ui.ImageId> = []
+    /// Touchpad movement, in points, that did not fill a row yet.
+    pub scrolled: f32 = 0.0
+    /// Set after the first frame, to start the opening animation.
+    pub shown: bool = false
     /// The app to start, as an index into `apps`.
     pub chosen: Option<u64> = .None
 }
@@ -31,34 +35,51 @@ pub fn State.open(move apps: Vec<App>, move uses: Map<str, Use>, now: i64) -> St
     State { apps, uses, now, hits, images }
 }
 
+/// Inter, registered by `load_fonts`. The system font takes over when a file is missing.
+pub const REGULAR: u8 = 16
+pub const MEDIUM: u8 = 17
+pub const SEMIBOLD: u8 = 18
+
+priv const CARD_W: f32 = 640.0
+/// What is left for text beside the icon.
+priv const TEXT_W: f32 = 540.0
+
+// Gruvbox dark.
+priv const BG: u32 = 0x282828
+priv const RAISED: u32 = 0x3C3836
+priv const EDGE: u32 = 0x504945
+priv const TEXT: u32 = 0xEBDBB2
+priv const BRIGHT: u32 = 0xFBF1C7
+priv const MUTED: u32 = 0xA89984
+priv const YELLOW: u32 = 0xFABD2F
+
 priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-pub fn field_id() -> ui.Id { ui.key("root").child("center").child("card").child("query") }
+priv fn text_style(size: f32, face: u8, rgb: u32) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(ink(rgb)) }
+}
+
+pub fn field_id() -> ui.Id { ui.key("root").child("center").child("card").child("search").child("query") }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let dim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.32)), fade_enter: true })
+    // The first frame is drawn slightly smaller, then the card grows to its size.
+    let dim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.38)), fade_enter: true })
     let card = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x282828, 0.97)), radius: 18.0, corners: .Squircle
-        border_w: 1.0, border: .Some(ink(0x504945)), pad: ui.Insets.all(10.0)
-        shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: 0.5, fade_enter: true
+        bg: .Some(ui.Color.from_rgb(BG, 0.98)), radius: 20.0, corners: .Squircle
+        border_w: 1.0, border: .Some(ink(EDGE)), pad: ui.Insets.all(10.0)
+        shadow_blur: 60.0, shadow_dy: 24.0, shadow_alpha: 0.55
+        scale: if s.shown { 1.0 } else { 0.965 }, animate: true, fade_enter: true
     })
-    let search_box = v.style(ui.Style {
-        font: ui.Font.sized(22.0, ui.FACE_REGULAR), color: .Some(ink(0xFBF1C7))
-        caret_ink: .Some(ink(0xFABD2F)), pad: ui.Insets.xy(12.0, 10.0)
-    })
-    let line = v.style(ui.Style { bg: .Some(ink(0x3C3836)) })
-    let mark = v.style(ui.Style { bg: .Some(ink(0x504945)), radius: 10.0, corners: .Squircle })
+    let line = v.style(ui.Style { bg: .Some(ink(RAISED)) })
+    let mark = v.style(ui.Style { bg: .Some(ink(RAISED)), radius: 12.0, corners: .Squircle })
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         v.rect("dim", ui.Box { h: .Fill, style: dim })
         v.on_click(.Close)
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: 640.0 }, gap: 8.0, style: card }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: CARD_W }, gap: 8.0, style: card }) { mut v =>
                 v.on_click(.Ignore)
-                v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: search_box }) { move text => .Query(text) }
-                v.on_key(.Up, ui.Mods {}, .Up)
-                v.on_key(.Down, ui.Mods {}, .Down)
-                v.on_key(.Enter, ui.Mods {}, .Open)
+                draw_search(s, mut v)
                 v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
                 let at = v.spring("mark", (s.selected - s.top).to_f32() * ROW_H, motion.SWIFT)
                 v.stack("list", ui.Box { h: .Fixed { pt: ROW_H * ROWS.to_f32() } }) { mut v =>
@@ -72,27 +93,70 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         draw_rows(s, mut v)
                     }
                 }
+                v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+                    match e.kind {
+                        // One notch of a mouse wheel moves two rows.
+                        .Wheel { dy, precise, .. } => .Send(.Scroll(if precise { dy } else if dy > 0.0 { 2.0 * ROW_H } else if dy < 0.0 { -2.0 * ROW_H } else { 0.0 }))
+                        _ => .Pass
+                    }
+                }
+                draw_footer(s, mut v)
             }
         }
     }
 }
 
+priv fn draw_search(s: State, mut v: ui.View<Msg>) {
+    let box = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
+    let lens = v.style(text_style(20.0, REGULAR, MUTED))
+    // Without a colour the field shows its hint in the muted one.
+    let field = ui.Style { font: ui.Font.sized(21.0, REGULAR), caret_ink: .Some(ink(YELLOW)), pad: ui.Insets.xy(0.0, 11.0) }
+    if s.query != "" { field.color = .Some(ink(BRIGHT)) }
+    let field_style = v.style(field)
+    v.row("search", ui.Box { align: .Center, gap: 14.0, style: box }) { mut v =>
+        v.canvas("lens", ui.Size { w: 22.0, h: 22.0 }) { mut c, _ =>
+            let stroke = ui.canvas.StrokeStyle { width: 2.0, ink: ink(MUTED), caps: ui.CAP_ROUND }
+            c.arc(ui.canvas.Pt.new(9.5, 9.5), 6.5, 0.0, 6.2832, stroke)
+            c.line(ui.canvas.Pt.new(14.4, 14.4), ui.canvas.Pt.new(19.0, 19.0), stroke)
+        }
+        v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: field_style }) { move text => .Query(text) }
+        v.on_key(.Up, ui.Mods {}, .Up)
+        v.on_key(.Down, ui.Mods {}, .Down)
+        v.on_key(.Tab, ui.Mods {}, .Down)
+        v.on_key(.Tab, ui.Mods { shift: true }, .Up)
+        v.on_key(.PageUp, ui.Mods {}, .PageUp)
+        v.on_key(.PageDown, ui.Mods {}, .PageDown)
+        v.on_key(.Enter, ui.Mods {}, .Open)
+    }
+}
+
 priv fn draw_empty(mut v: ui.View<Msg>) {
-    let muted = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
-    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.text("none", "Aucune application trouvée", muted)
+    let title = v.style(text_style(16.0, MEDIUM, TEXT))
+    let hint = v.style(text_style(13.0, REGULAR, MUTED))
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        v.text("none", "Aucune application trouvée", title)
+        v.text("hint", "Essayez un autre nom ou un mot-clé", hint)
     }
 }
 
 priv fn draw_rows(s: State, mut v: ui.View<Msg>) {
-    let row = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
-    let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(ink(0xEBDBB2)) })
-    let note = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
-    let tile = v.style(ui.Style { bg: .Some(ink(0x665C54)), radius: 8.0, corners: .Squircle })
-    let letter = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(ink(0xFBF1C7)) })
+    let row = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0), radius: 12.0, corners: .Squircle
+        hover_bg: .Some(ui.Color.from_rgb(BRIGHT, 0.04)), bg: .Some(ui.Color.clear())
+    })
+    let name_font = ui.Font.sized(15.0, MEDIUM)
+    let note_font = ui.Font.sized(12.5, REGULAR)
+    let name = v.style(text_style(15.0, MEDIUM, TEXT))
+    let name_on = v.style(text_style(15.0, MEDIUM, BRIGHT))
+    let name_hit = v.style(text_style(15.0, MEDIUM, YELLOW))
+    let note = v.style(text_style(12.5, REGULAR, MUTED))
+    let tile = v.style(ui.Style { bg: .Some(ink(EDGE)), radius: 9.0, corners: .Squircle })
+    let letter = v.style(text_style(16.0, SEMIBOLD, BRIGHT))
     v.col("rows", ui.Box {}) { mut v =>
         for i in s.top..std.num.min(s.top + ROWS, s.hits.len()) {
             let app = s.apps[s.hits[i]]
+            let title = fit(mut v, app.name, name_font)
+            let detail = fit(mut v, app.note, note_font)
             v.row_ix(i - s.top, ui.Box { h: .Fixed { pt: ROW_H }, align: .Center, gap: 14.0, style: row }) { mut v =>
                 v.on_click(.Pick(i))
                 let image = s.images[s.hits[i]]
@@ -104,13 +168,48 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>) {
                 } else {
                     v.image("icon", ui.Size { w: 36.0, h: 36.0 }, image)
                 }
-                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                    v.text("name", app.name, name)
-                    if app.note != "" { v.text("note", app.note, note) }
+                v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                    v.row("name", ui.Box {}) { mut v =>
+                        let parts = name_parts(title, s.query)
+                        for k in 0..parts.len() {
+                            let p = parts[k]
+                            v.text("${k}", title[p.from..p.to], if p.hit { name_hit } else if i == s.selected { name_on } else { name })
+                        }
+                    }
+                    if detail != "" { v.text("note", detail, note) }
                 }
             }
         }
     }
+}
+
+priv fn draw_footer(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(12.0, 2.0) })
+    let muted = v.style(text_style(12.0, REGULAR, MUTED))
+    let key = v.style(text_style(12.0, MEDIUM, TEXT))
+    let n = s.hits.len()
+    v.row("footer", ui.Box { align: .Center, gap: 6.0, style: bar }) { mut v =>
+        v.text("count", if n == 1 { "1 application" } else { "${n} applications" }, muted)
+        v.space()
+        v.text("enter", "Entrée", key)
+        v.text("open", "ouvrir", muted)
+        v.spacer("between", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+        v.text("escape", "Échap", key)
+        v.text("close", "fermer", muted)
+    }
+}
+
+/// Cuts text that is too wide for a row and ends it with an ellipsis.
+priv fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font) -> str {
+    // No font here has letters wider than its size.
+    if text.len().to_f32() * font.size_pt <= TEXT_W || v.measure_text(text, font) <= TEXT_W { return text.clone() }
+    let low: u64 = 0
+    let high = text.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if v.measure_text("${text[0..text.floor_char_boundary(mid)]}…", font) <= TEXT_W { low = mid } else { high = mid }
+    }
+    "${text[0..text.floor_char_boundary(low)].trim()}…"
 }
 
 priv fn first_letter(s: str) -> str {
@@ -126,6 +225,16 @@ priv fn select(mut s: State, to: u64) {
     if to >= s.top + ROWS { s.top = to + 1 - ROWS }
 }
 
+/// Moves the list and keeps the selection on screen.
+priv fn scroll(mut s: State, points: f32) {
+    s.scrolled += points
+    let last = if s.hits.len() > ROWS { s.hits.len() - ROWS } else { 0 }
+    while s.scrolled >= ROW_H { s.scrolled -= ROW_H; if s.top < last { s.top += 1 } }
+    while s.scrolled <= -ROW_H { s.scrolled += ROW_H; if s.top > 0 { s.top -= 1 } }
+    if s.selected < s.top { s.selected = s.top }
+    if s.selected >= s.top + ROWS { s.selected = s.top + ROWS - 1 }
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let count = s.hits.len()
     match move msg {
@@ -136,10 +245,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Up => if count > 0 { select(mut s, if s.selected == 0 { count - 1 } else { s.selected - 1 }) }
         .Down => if count > 0 { select(mut s, (s.selected + 1) % count) }
+        .PageUp => if count > 0 { select(mut s, if s.selected > ROWS { s.selected - ROWS } else { 0 }) }
+        .PageDown => if count > 0 { select(mut s, std.num.min(s.selected + ROWS, count - 1)) }
+        .Scroll(points) => scroll(mut s, points)
         .Pick(i) => if i < count { s.chosen = .Some(s.hits[i]); cmds.quit() }
         .Open => if s.selected < count { s.chosen = .Some(s.hits[s.selected]); cmds.quit() }
         .Close => cmds.quit()
-        .Ignore => {}
+        // A click on the card must not take the keyboard away from the search field.
+        .Ignore => cmds.focus(field_id())
     }
     move cmds
 }

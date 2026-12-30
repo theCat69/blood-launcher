@@ -16,25 +16,27 @@ pub struct App {
 /// Lowercase without accents, so `editeur` finds `Éditeur`.
 pub fn fold(s: str) -> str {
     let out = ""
-    for c in s.chars() {
-        let low = std.text.lower_char(c)
-        let u: u32 = low
-        match u {
-            x if x >= 0xE0 && x <= 0xE5 => out.push("a")
-            0xE6 => out.push("ae")
-            0xE7 => out.push("c")
-            x if x >= 0xE8 && x <= 0xEB => out.push("e")
-            x if x >= 0xEC && x <= 0xEF => out.push("i")
-            0xF1 => out.push("n")
-            x if (x >= 0xF2 && x <= 0xF6) || x == 0xF8 => out.push("o")
-            x if x >= 0xF9 && x <= 0xFC => out.push("u")
-            0xFD | 0xFF => out.push("y")
-            0x153 => out.push("oe")
-            0x2019 => out.push("'")
-            _ => out.push_char(low)
-        }
-    }
+    for c in s.chars() { push_folded(mut out, c) }
     out
+}
+
+pub fn push_folded(mut out: str, c: std.text.Char) {
+    let low = std.text.lower_char(c)
+    let u: u32 = low
+    match u {
+        x if x >= 0xE0 && x <= 0xE5 => out.push("a")
+        0xE6 => out.push("ae")
+        0xE7 => out.push("c")
+        x if x >= 0xE8 && x <= 0xEB => out.push("e")
+        x if x >= 0xEC && x <= 0xEF => out.push("i")
+        0xF1 => out.push("n")
+        x if (x >= 0xF2 && x <= 0xF6) || x == 0xF8 => out.push("o")
+        x if x >= 0xF9 && x <= 0xFC => out.push("u")
+        0xFD | 0xFF => out.push("y")
+        0x153 => out.push("oe")
+        0x2019 => out.push("'")
+        _ => out.push_char(low)
+    }
 }
 
 /// The parts of folded text between spaces and punctuation.
@@ -51,7 +53,7 @@ pub fn words_of(folded: str) -> Vec<str> {
     out
 }
 
-priv fn is_word_byte(b: u8) -> bool {
+pub fn is_word_byte(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128 || b == '+' || b == '#'
 }
 
