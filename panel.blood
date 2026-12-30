@@ -19,13 +19,16 @@ pub struct State {
     /// Positions in `hits`: the selected result and the first one shown.
     pub selected: u64 = 0
     pub top: u64 = 0
+    /// Uploaded icons, one per app; none until the app is first shown.
+    pub images: Vec<ui.ImageId> = []
     /// The app to start, as an index into `apps`.
     pub chosen: Option<u64> = .None
 }
 
 pub fn State.open(move apps: Vec<App>, move uses: Map<str, Use>, now: i64) -> State {
     let hits = search(apps, uses, "", now)
-    State { apps, uses, now, hits }
+    let images = Vec.filled<ui.ImageId>(apps.len(), ui.ImageId.none())
+    State { apps, uses, now, hits, images }
 }
 
 priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -92,9 +95,14 @@ priv fn draw_rows(s: State, mut v: ui.View<Msg>) {
             let app = s.apps[s.hits[i]]
             v.row_ix(i - s.top, ui.Box { h: .Fixed { pt: ROW_H }, align: .Center, gap: 14.0, style: row }) { mut v =>
                 v.on_click(.Pick(i))
-                // Stands in for the icon until icons are loaded.
-                v.col("tile", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
-                    v.text("letter", first_letter(app.name), letter)
+                let image = s.images[s.hits[i]]
+                if image.is_none() {
+                    // For apps without an icon, or not drawn yet.
+                    v.col("tile", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                        v.text("letter", first_letter(app.name), letter)
+                    }
+                } else {
+                    v.image("icon", ui.Size { w: 36.0, h: 36.0 }, image)
                 }
                 v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                     v.text("name", app.name, name)

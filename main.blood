@@ -1,5 +1,6 @@
 /// `launcher` shows the panel, starts the chosen app and exits. Starting it again while the panel
 /// is open closes the panel. `launcher list [WORDS]` prints the results instead.
+/// `launcher icons` draws all icons again; the panel starts it by itself when apps change.
 /// `launcher shot FILE [WORDS]` draws the panel to a PNG without a window.
 /// For tests, `launcher --frames N` closes the panel after N frames, and `LAUNCHER_LOG=1` prints
 /// what happens, with times in nanoseconds.
@@ -40,15 +41,43 @@ priv fn open_window() -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
     })
 }
 
+/// Uploads the icons of the rows on screen. True when there was something new.
+priv fn upload_shown(mut sh: ui.Window, mut s: State, cache: IconCache) -> bool needs { ui.WindowHost } {
+    let fresh = false
+    for i in s.top..std.num.min(s.top + ROWS, s.hits.len()) {
+        let at = s.hits[i]
+        if !s.images[at].is_none() { continue }
+        let .Some(slot) = cache.slots.get_view(s.apps[at].icon) else { continue }
+        let .Some(px) = cache.pixels_of(slot) else { continue }
+        s.images[at] = sh.upload_image(px, ICON_PX, ICON_PX)
+        fresh = true
+    }
+    fresh
+}
+
+/// Whether the icons must be drawn again: an app is new, or an icon on screen changed.
+priv fn needs_icons(s: State, cache: IconCache) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if is_stale(cache, s.apps, icon_theme()) { return true }
+    for i in s.top..std.num.min(s.top + ROWS, s.hits.len()) {
+        if cache.slots.get_view(s.apps[s.hits[i]].icon) is .Some(slot) {
+            if slot.source != "" && modified_at(slot.source) != slot.modified { return true }
+        }
+    }
+    false
+}
+
 /// Runs the panel until it closes, or until another launcher starts.
-priv fn show(mut sh: ui.Window, mut s: State, listener: std.os.Fd, frames: u64) needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net } {
+priv fn show(mut sh: ui.Window, mut s: State, move cache: IconCache, listener: std.os.Fd, frames: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net } {
     let w = ui.Scene.open<Msg>(128, 1920.0, 1080.0)
     let text = ui.OutlineText {}
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let ev = std.buf.filled<ui.engine.HostEvent>(16, none)
     let drawn: u64 = 0
     let open = true
+    // Set while another process draws the icons: the age of the cache it will replace.
+    let waiting: Option<i64> = .None
     while open {
+        if upload_shown(mut sh, mut s, cache) { w.invalidate() }
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = sh.present(mut w, kind, w.wants_frame())
@@ -56,7 +85,15 @@ priv fn show(mut sh: ui.Window, mut s: State, listener: std.os.Fd, frames: u64) 
             if drawn == 1 {
                 log("shown")
                 w.input_with(mut s, .Focus { id: field_id() }, draw, on)
+                if needs_icons(s, cache) {
+                    waiting = .Some(modified_at(cache_path()))
+                    let _ = try start(std.sys.Process.self_path() ?? "launcher", ["icons"])
+                }
             }
+        }
+        if waiting is .Some(age) && modified_at(cache_path()) != age {
+            cache = load_cache()
+            waiting = .None
         }
         if frames > 0 {
             if drawn >= frames { break }
@@ -70,12 +107,13 @@ priv fn show(mut sh: ui.Window, mut s: State, listener: std.os.Fd, frames: u64) 
 }
 
 /// Draws the settled panel off-screen and saves it as a PNG.
-priv fn render(mut s: State, file: str) -> bool needs { ui.WindowHost } {
+priv fn render(mut s: State, file: str) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
     let sh = ui.Window.open(1920.0, 1080.0, "launcher", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
     defer sh.close()
     let w = ui.Scene.open<Msg>(128, 1920.0, 1080.0)
     w.prefer(.Instant)
+    let _ = upload_shown(mut sh, mut s, load_cache())
     for _ in 0..4u64 {
         let kind = w.step_host_with(s, mut sh, draw)
         let _ = sh.present(mut w, kind, false)
@@ -96,11 +134,12 @@ priv fn run_panel(frames: u64) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.
     let .Some(listener) = claim(path)? else { return 0 }
     defer { std.sys.Net.close_quiet(move listener); let _ = try std.sys.Fs.remove(path) }
     let s = load_state()
+    let cache = load_cache()
     log("loaded ${s.apps.len()} apps")
     let sh = open_window()
     if !sh.is_open() { return 2 }
     log("window")
-    show(mut sh, mut s, listener, frames)
+    show(mut sh, mut s, move cache, listener, frames)
     sh.close()
     if s.chosen is .Some(i) {
         let id = s.apps[i].id.clone()
@@ -123,6 +162,16 @@ pub fn main() -> u8 {
             if rest { set_query(mut s, args[1]) }
             for i in s.hits { let _ = try std.sys.Stdio.write_out("${s.apps[i].name}\t${s.apps[i].id}\t${s.apps[i].icon}\n") }
             return 0
+        }
+        if mode == "icons" {
+            let done = try {
+                let here = std.path.parent(std.sys.Process.self_path()?) ?? "."
+                build_cache(load_apps(), std.path.join(here, "render-icons"))?
+            }
+            match done {
+                .Ok(n) => { std.sys.Stdio.eprintln("${n} icons found"); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("launcher: icons: ${e.kind} ${e.path}"); return 5 }
+            }
         }
         if mode == "shot" && rest {
             let s = load_state()

@@ -149,3 +149,50 @@ test "arrows scroll, wrap around, and Enter picks" {
     assert t.selected == 11 && t.top == 4
     assert t.chosen == .Some(11)
 }
+
+test "the best icon file is a drawing for 48 pixels, then a slightly larger picture" {
+    assert icon_cost("/apps/48", "svg") < icon_cost("/apps/64", "svg")
+    assert icon_cost("/scalable/apps", "svg") < icon_cost("/48x48/apps", "png")
+    assert icon_cost("/48x48/apps", "png") < icon_cost("/256x256/apps", "png")
+    assert icon_cost("/256x256/apps", "png") < icon_cost("/22x22/apps", "png")
+    assert icon_cost("/32x32@2/apps", "png") < icon_cost("/32x32/apps", "png")
+}
+
+test "icons come from the dark theme, the theme, then the common theme, then loose files" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("XDG_DATA_DIRS", "/s")])?) } {
+        for dir in ["/s/icons/breeze-dark/apps/48", "/s/icons/breeze/apps/48", "/s/icons/hicolor/64x64/apps", "/s/icons/hicolor/symbolic/apps", "/usr/share/pixmaps", "/opt"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        for file in ["/s/icons/breeze-dark/apps/48/g.svg", "/s/icons/breeze/apps/48/g.svg", "/s/icons/breeze/apps/48/a.svg", "/s/icons/hicolor/64x64/apps/a.png", "/s/icons/hicolor/64x64/apps/org.b.App.png", "/s/icons/hicolor/symbolic/apps/c.svg", "/usr/share/pixmaps/c.xpm", "/s/icons/d.ico", "/opt/e.png"] {
+            std.sys.write_text(file, "x")?
+        }
+        let found = find_icons(["a", "org.b.App", "c", "d.ico", "/opt/e.png", "/opt/gone.png", "f", "g", ""], "breeze")
+        assert found.len() == 6
+        assert found.lookup("g") == .Some("/s/icons/breeze-dark/apps/48/g.svg")
+        assert found.lookup("a") == .Some("/s/icons/breeze/apps/48/a.svg")
+        assert found.lookup("org.b.App") == .Some("/s/icons/hicolor/64x64/apps/org.b.App.png")
+        assert found.lookup("c") == .Some("/usr/share/pixmaps/c.xpm")
+        assert found.lookup("d.ico") == .Some("/s/icons/d.ico")
+        assert found.lookup("/opt/e.png") == .Some("/opt/e.png")
+    }
+}
+
+test "the icon cache is read back, and a damaged one is ignored" {
+    let bytes = std.bytes.of_str("icons-2\tbreeze\na\t5\t/a.svg\nb\t0\t\n\n")
+    for i in 0..2 * 5184u64 { bytes.push(if i < 5184 { 7 } else { 0 }) }
+    let c = parse_cache(bytes.clone())
+    assert c.theme == "breeze" && c.slots.len() == 2
+    let .Some(a) = c.slots.get_view("a") else { assert false; return }
+    let .Some(px) = c.pixels_of(a) else { assert false; return }
+    assert px.len() == 5184 && px[0] == 7 && a.modified == 5
+    let .Some(b) = c.slots.get_view("b") else { assert false; return }
+    assert c.pixels_of(b) is .None
+    let known = app("a", "A", [])
+    known.icon = "a"
+    let unknown = app("z", "Z", [])
+    unknown.icon = "z"
+    assert !is_stale(c, [known], "breeze")
+    assert is_stale(c, [unknown], "breeze")
+    let _ = bytes.pop()?
+    assert parse_cache(move bytes).slots.len() == 0
+}

@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Draws all cached icons on the panel's colour: tools/icon-sheet FILE.png. Lists faint ones."""
+import os, struct, sys, zlib
+data = open(os.path.expanduser("~/.cache/blood-launcher/icons"), "rb").read()
+end = data.index(b"\n\n")
+names = [l.split("\t")[0] for l in data[:end].decode().split("\n")[1:]]
+pixels, px, cell, cols, bg = data[end + 2:], 36, 44, 14, 40
+w, h = cols * cell, (len(names) + cols - 1) // cols * cell
+out = bytearray([bg]) * (w * h * 3)
+faint = []
+for i, name in enumerate(names):
+    icon, contrast = pixels[i * px * px * 4:], 0
+    for y in range(px):
+        for x in range(px):
+            r = icon[(y * px + x) * 4:][:4]
+            at = ((i // cols * cell + 4 + y) * w + i % cols * cell + 4 + x) * 3
+            for c in range(3):
+                out[at + c] = (r[c] * r[3] + bg * (255 - r[3])) // 255
+                contrast += abs(out[at + c] - bg)
+    if contrast < 25000: faint.append(name)
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+rows = b"".join(b"\0" + bytes(out[y * w * 3:(y + 1) * w * 3]) for y in range(h))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+print(len(names), "icons, faint:", faint)

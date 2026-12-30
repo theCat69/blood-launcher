@@ -1,4 +1,7 @@
 #!/bin/sh
-# Times fresh starts. Run it through tools/private-kwin.
+# Times fresh starts of one or more builds in turn: tools/private-kwin tools/measure [FILE...]
 export LAUNCHER_LOG=1; sleep 3
-i=0; while [ $i -lt 20 ]; do "$(dirname "$0")/../build/launcher" --frames 3; sleep 0.1; i=$((i+1)); done
+[ $# -gt 0 ] || set -- "$(dirname "$0")/../build/launcher"
+i=0; while [ $i -lt 20 ]; do
+  for l in "$@"; do echo "build $l" >&2; "$l" --frames 3; sleep 0.1; done; i=$((i+1))
+done

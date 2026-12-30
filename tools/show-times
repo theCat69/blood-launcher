@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Summarises the output of tools/measure: tools/show-times FILE"""
+import statistics as st, sys
+times, build, start = {}, "", 0
+for line in open(sys.argv[1]):
+    w = line.split()
+    if w[0] == "build": build = w[1].split("/")[-1]
+    elif w[0] == "start": start = int(w[-1])
+    elif w[-1].isdigit(): times.setdefault((build, w[0]), []).append((int(w[-1]) - start) / 1e6)
+    else: print("unexpected:", line.rstrip())
+for (b, k), v in times.items():
+    print(f"{b:20} {k:8} n={len(v)} median {st.median(v):6.1f}  max {max(v):6.1f} ms")

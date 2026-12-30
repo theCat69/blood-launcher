@@ -1,0 +1,178 @@
+/// Application icons. `launcher icons` finds and draws them all into one cache file; opening the
+/// panel only reads that file.
+namespace launcher
+
+/// Icon size in pixels, and in points at the usual 100 % scale.
+pub const ICON_PX: u64 = 36
+priv const ICON_BYTES: u64 = 5184
+priv const CACHE_VERSION: str = "icons-2"
+
+/// The cache: a text line per icon, an empty line, then the pixels of each icon in the same order.
+pub struct IconCache {
+    pub theme: str = ""
+    pub slots: Map<str, IconSlot> = Map.new<str, IconSlot>()
+    pub pixels: Vec<u8> = []
+}
+
+/// `source` is empty when no file was found for the icon.
+pub struct IconSlot { pub index: u64, pub source: str, pub modified: i64 }
+
+/// The pixels of a found icon.
+pub fn IconCache.pixels_of(c: IconCache, slot: IconSlot) -> Option<Vec<u8>> {
+    let from = slot.index * ICON_BYTES
+    if slot.source == "" || from + ICON_BYTES > c.pixels.len() { return .None }
+    .Some(c.pixels[from..from + ICON_BYTES].to_vec())
+}
+
+pub fn parse_cache(move bytes: Vec<u8>) -> IconCache {
+    let end: u64 = 0
+    while end + 1 < bytes.len() && !(bytes[end] == '\n' && bytes[end + 1] == '\n') { end += 1 }
+    let head = std.text.from_utf8_slice(bytes[0..end]) catch { std.Malformed { .. } => return IconCache {} }
+    let lines = head.lines()
+    if lines.len() == 0 || !lines[0].starts_with("${CACHE_VERSION}\t") { return IconCache {} }
+    let slots = Map.new<str, IconSlot>()
+    for i in 1..lines.len() {
+        let p = lines[i].split("\t")
+        if p.len() != 3 { return IconCache {} }
+        slots.insert(p[0].clone(), IconSlot { index: i - 1, source: p[2].clone(), modified: std.num.parse_i64(p[1]) ?? 0 })
+    }
+    if bytes.len() != end + 2 + slots.len() * ICON_BYTES { return IconCache {} }
+    IconCache { theme: lines[0].split("\t")[1].clone(), slots, pixels: bytes[end + 2..bytes.len()].to_vec() }
+}
+
+pub fn cache_path() -> str needs { std.sys.Env } {
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    std.path.join(if cache == "" { "${home}/.cache" } else { cache }, "blood-launcher/icons")
+}
+
+pub fn load_cache() -> IconCache needs { std.sys.Env, std.sys.Fs } {
+    // There is no cache before the first run.
+    let bytes = std.sys.Fs.read(cache_path()) catch { std.sys.IoError { .. } => return IconCache {} }
+    parse_cache(move bytes)
+}
+
+/// The icon theme chosen in KDE.
+pub fn icon_theme() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${home}/.config"
+    // KDE leaves the setting out while the theme is Breeze.
+    let text = std.sys.Fs.read_text(std.path.join(config, "kdeglobals")) ?? ""
+    let inside = false
+    for line in text.lines() {
+        if line.starts_with("[") { inside = line == "[Icons]" }
+        if inside && line.starts_with("Theme=") { return line[6..line.len()].trim() }
+    }
+    "breeze"
+}
+
+/// When the file changed, or 0 when it is gone.
+pub fn modified_at(path: str) -> i64 needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    s.modified.ns
+}
+
+/// How far a file is from the ideal, for icons shown at `ICON_PX`. Less is better.
+pub fn icon_cost(dir: str, ext: str) -> u64 {
+    let size: u64 = 0
+    for part in dir.split("/") {
+        if part == "scalable" { size = 48 }
+        let n = std.num.parse_u64(part.split("x")[0].split("@")[0]) ?? 0
+        if n >= 8 && n <= 1024 { size = if part.contains("@2") { n * 2 } else if part.contains("@3") { n * 3 } else { n } }
+    }
+    // Drawings scale well, but small ones are simplified. Drawings for 48 pixels fit best.
+    if ext == "svg" { return if size >= 48 { (size - 48) / 8 } else { 100 + 48 - size } }
+    if size >= ICON_PX { 50 + size - ICON_PX } else { 1000 + ICON_PX - size }
+}
+
+priv struct Candidate { path: str, cost: u64 }
+
+/// Splits `firefox.svg` into its name and type; `None` for files that are not icons.
+priv fn icon_name(file: str) -> Option<(str, str)> {
+    for ext in ["svg", "png", "xpm", "svgz", "ico"] {
+        if file.ends_with(".${ext}") { return .Some((file[0..file.len() - ext.len() - 1].clone(), ext.clone())) }
+    }
+    .None
+}
+
+priv fn collect(dir: str, inner: str, deep: bool, wanted: Set<str>, mut best: Map<str, Candidate>) needs { std.sys.Fs } {
+    // Many of the standard icon folders do not exist.
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        if deep && e.name != "symbolic" && !e.name.contains(".") {
+            let is_dir = e.kind is .Dir || (e.kind is .Symlink && is_folder(path))
+            if is_dir { collect(path, "${inner}/${e.name}", true, wanted, mut best); continue }
+        }
+        let .Some((name, ext)) = icon_name(e.name) else { continue }
+        // Some apps write the file type in their icon's name.
+        let key = if wanted.contains(name) { name } else if wanted.contains(e.name) { e.name.clone() } else { continue }
+        let cost = icon_cost(inner, if ext == "svgz" { "svg" } else { ext })
+        let better = match best.get_view(key) { .Some(b) => cost < b.cost, .None => true }
+        if better { best.insert(key, Candidate { path, cost }) }
+    }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    s.kind is .Dir
+}
+
+/// Finds a file for each name: first in the theme (its dark version if there is one), then in the common theme, then loose files.
+pub fn find_icons(names: Vec<str>, theme: str) -> Map<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let out = Map.new<str, str>()
+    let missing: Set<str> = Set.new<str>()
+    for n in names {
+        if n.starts_with("/") { if std.sys.Fs.exists(n) ?? false { out.insert(n.clone(), n.clone()) } }
+        else if n != "" { let _ = missing.insert(n.clone()) }
+    }
+    let roots: Vec<str> = []
+    for d in app_dirs() { roots.push(std.path.join(std.path.parent(d) ?? "/", "icons")) }
+    // The panel is dark, and light themes such as Breeze draw some icons in dark grey.
+    let looked: Vec<str> = ["${theme}-dark", theme.clone(), "hicolor", ""]
+    for t in looked {
+        let best = Map.new<str, Candidate>()
+        for r in roots { collect(if t == "" { r.clone() } else { std.path.join(r, t) }, "", t != "", missing, mut best) }
+        if t == "" { collect("/usr/share/pixmaps", "", false, missing, mut best) }
+        best.for_each { name, c =>
+            out.insert(name.clone(), c.path.clone())
+            let _ = missing.remove(name)
+        }
+    }
+    out
+}
+
+/// Finds and draws the icons of all apps, then replaces the cache.
+pub fn build_cache(apps: Vec<App>, renderer: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for a in apps { if a.icon != "" && !names.contains(a.icon) { names.push(a.icon.clone()) } }
+    let theme = icon_theme()
+    let found = find_icons(names, theme)
+    let cmd = std.sys.command(renderer)
+    std.sys.arg(mut cmd, "${ICON_PX}")
+    let head = "${CACHE_VERSION}\t${theme}\n"
+    for n in names {
+        let source = found.lookup(n) ?? ""
+        std.sys.arg(mut cmd, source)
+        head.push("${n}\t${if source == "" { 0 } else { modified_at(source) }}\t${source}\n")
+    }
+    head.push("\n")
+    let path = cache_path()
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    // Captured output would be read as text, so the pixels go through a file.
+    cmd.stdout = .File { path: "${path}.pixels" }
+    let _ = std.sys.Process.run_status(cmd)?
+    let bytes = std.bytes.of_str(head)
+    for b in std.sys.Fs.read("${path}.pixels")? { bytes.push(b) }
+    std.sys.Fs.remove("${path}.pixels")?
+    std.sys.Fs.write("${path}.new", bytes)?
+    std.sys.Fs.rename("${path}.new", path)?
+    found.len()
+}
+
+/// Whether some app has no entry yet, or the theme changed.
+pub fn is_stale(cache: IconCache, apps: Vec<App>, theme: str) -> bool {
+    if cache.theme != theme { return true }
+    for a in apps { if a.icon != "" && !cache.slots.contains(a.icon) { return true } }
+    false
+}
