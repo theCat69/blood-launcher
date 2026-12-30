@@ -1,0 +1,15 @@
+#!/bin/sh
+# Types a query, launches a fake app and checks it. Run it through tools/private-kwin.
+B=$(cd "$(dirname "$0")/../build" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state" XDG_CACHE_HOME="$T/cache" LAUNCHER_LOG=1
+unset VK_LOADER_DRIVERS_SELECT VK_LOADER_LAYERS_DISABLE
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CACHE_HOME"
+printf '[Desktop Entry]\nType=Application\nName=Zztest\nExec=sh -c "env > %s/ran"\n' "$T" > "$XDG_DATA_HOME/applications/zztest.desktop"
+sleep 1.5
+"$B/launcher" & p=$!
+"$B/type-keys" w900 17 17 20 w200 28; wait $p; echo "exit $?"   # z z t on a French keyboard
+i=0; while [ ! -s "$T/ran" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+[ -s "$T/ran" ] && echo "app started after $i x 0.1 s" || echo "APP DID NOT START"
+grep -E '^VK_LOADER' "$T/ran" && echo "GPU SETTINGS LEAKED" || echo "no leaked GPU settings"
+cat "$XDG_STATE_HOME/blood-launcher/uses"
