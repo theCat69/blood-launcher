@@ -1,4 +1,4 @@
-# make: build. make install / make uninstall: for this user, with the shortcut Meta+Space.
+# make: build. make install / make uninstall: for this user, with the shortcut Meta+M.
 # make test: unit tests. make check-desktop: tests in a private KWin.
 BLOOD := $(HOME)/.blood/bin/blood
 export BLOOD_CC := clang-21

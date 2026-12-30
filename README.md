@@ -12,7 +12,7 @@ nothing runs in the background.
 
 | Key | Action |
 |---|---|
-| Meta+Space | open, or close when open |
+| Meta+M | open, or close when open |
 | letters | search names, initials (`vsc`) and keywords (`navigateur`) |
 | ↑ ↓ Tab, Page up/down, wheel | move |
 | Enter or click | start the app |

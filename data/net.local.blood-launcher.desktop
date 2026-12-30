@@ -6,4 +6,4 @@ Exec=@DIR@/launcher
 Icon=system-search
 NoDisplay=true
 StartupNotify=false
-X-KDE-Shortcuts=Meta+Space
+X-KDE-Shortcuts=Meta+M
