@@ -1,5 +1,11 @@
 # Blood Launcher
 
+> [!WARNING]
+> **I made this launcher only for myself and my own computer. Please don't use it as is.**
+> It is only tested on my machine (Ubuntu 26.04, KDE Plasma 6 on Wayland, Intel and NVIDIA graphics,
+> French keyboard), its interface is only in French, and I offer no support. Feel free to read the
+> code, or to copy it and adapt it to your own setup.
+
 An application launcher for KDE Plasma on Wayland, written in [Blood](https://github.com/anomalyco/blood).
 It starts in under a tenth of a second when you press the shortcut and exits when it closes, so
 nothing runs in the background.
@@ -39,3 +45,9 @@ Change the shortcut in System Settings → Shortcuts → "Lanceur Blood".
 cache.
 
 Set `LAUNCHER_LOG=1` to print the time of each start-up step.
+
+## Licence
+
+[MIT](LICENSE), except for the parts from other projects, which keep their own licence: the Inter font
+in `fonts/` ([SIL Open Font License](fonts/LICENSE.txt)) and KDE's `tools/fake-input.xml`
+(LGPL 2.1 or later).
