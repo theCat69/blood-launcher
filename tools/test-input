@@ -1,0 +1,40 @@
+#!/bin/sh
+# Uses the panel with a simulated mouse and keyboard on 20 fake apps. Run it through tools/private-kwin.
+# Argument: mouse or keys, to run one half; the halves can run at the same time.
+B=$(cd "$(dirname "$0")/../build" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export XDG_DATA_HOME="$T/data" XDG_CACHE_HOME="$T/cache" LAUNCHER_LOG=1
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CACHE_HOME"
+for n in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do
+  printf '[Desktop Entry]\nType=Application\nName=Zz %s\nExec=sh -c "echo %s >> %s/ran"\n' $n $n "$T" > "$XDG_DATA_HOME/applications/zz$n.desktop"
+done
+sleep 1.5; failed=0
+# check NAME EXPECTED_APP ACTIONS...: the app that must start, or "none"
+check() {
+  name=$1; want=$2; shift 2; rm -f "$T/ran"; export XDG_STATE_HOME=$(mktemp -d "$T/state.XXXX")
+  "$B/launcher" 2>"$T/log" & p=$!
+  i=0; while ! grep -q ^shown "$T/log" && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  "$B/type-keys" w200 "$@" w400
+  if kill -0 $p 2>/dev/null; then echo "FAIL $name: still open"; failed=1; kill $p; wait $p; return; fi
+  wait $p; i=0
+  if [ "$want" = none ]; then sleep 1; else while [ ! -s "$T/ran" ] && [ $i -lt 60 ]; do sleep 0.1; i=$((i+1)); done; fi
+  got=$(cat "$T/ran" 2>/dev/null || echo none)
+  [ "$got" = "$want" ] && echo "ok   $name" || { echo "FAIL $name: wanted $want, got $got"; failed=1; }
+  grep closed "$T/log" | sed 's/^/     /'
+}
+# "zz" is 17 17 on a French keyboard. Rows are 52 high from y=352.
+if [ "${1:-mouse}" = mouse ]; then
+  check "click a row" 03 17 17 w300 m900,482 c
+  check "wheel, then click" 06 17 17 w300 m900,400 s2 w300 m900,430 c
+  check "wheel back up" 01 17 17 w300 m900,400 s3 s-5 w300 m900,378 c
+  check "click inside keeps typing" 01 m900,786 c w100 17 17 w300 28
+  check "click outside closes" none 17 17 w300 m100,100 c
+fi
+if [ "${1:-keys}" = keys ]; then
+  check "page down" 09 17 17 w300 109 w100 28
+  check "page down, then page up" 01 17 17 w300 109 w100 104 w100 28
+  check "arrow up wraps to the last" 20 17 17 w300 103 w100 28
+  check "tab moves down" 02 17 17 w300 15 w100 28
+  check "escape closes" none 17 17 w300 1
+fi
+exit $failed

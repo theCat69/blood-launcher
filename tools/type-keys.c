@@ -1,4 +1,5 @@
-// Presses keys in the private KWin (tools/private-kwin). Arguments are evdev key codes; "wN" waits N ms.
+// Presses keys and moves the mouse in the private KWin (tools/private-kwin). Arguments: an evdev key
+// code, "wN" waits N ms, "mX,Y" moves to a point, "c" clicks, "sN" scrolls N notches.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,20 @@ int main(int argc, char **argv) {
     org_kde_kwin_fake_input_authenticate(fake, "type-keys", "launcher test");
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == 'w') { usleep((useconds_t)atoi(argv[i] + 1) * 1000u); continue; }
+        if (argv[i][0] == 'm') {
+            char *y; long x = strtol(argv[i] + 1, &y, 10);
+            org_kde_kwin_fake_input_pointer_motion_absolute(fake, wl_fixed_from_int((int)x), wl_fixed_from_int(atoi(y + 1)));
+            wl_display_roundtrip(dpy); usleep(30000); continue;
+        }
+        if (argv[i][0] == 's') {
+            int n = atoi(argv[i] + 1);
+            for (int k = 0; k < abs(n); k++) { org_kde_kwin_fake_input_axis(fake, 0, wl_fixed_from_int(n > 0 ? 15 : -15)); wl_display_roundtrip(dpy); usleep(30000); }
+            continue;
+        }
+        if (argv[i][0] == 'c') {
+            for (uint32_t down = 1; down < 2; down--) { org_kde_kwin_fake_input_button(fake, 0x110, down); wl_display_roundtrip(dpy); usleep(30000); }
+            continue;
+        }
         for (uint32_t down = 1; down < 2; down--) {
             org_kde_kwin_fake_input_keyboard_key(fake, (uint32_t)atoi(argv[i]), down);
             wl_display_roundtrip(dpy);
