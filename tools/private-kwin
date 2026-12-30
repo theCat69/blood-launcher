@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs a command inside a private, invisible KWin, away from the real desktop.
+# Usage: tools/private-kwin COMMAND...  (OUT=FILE keeps its output apart from the noise of the private session)
+dir=$(mktemp -d); export XDG_RUNTIME_DIR="$dir"; chmod 700 "$dir"
+trap 'rm -rf "$dir"' EXIT
+unset DISPLAY WAYLAND_DISPLAY
+export OUT="${OUT:-/dev/stderr}"
+# The private KWin must composite on Intel, like the launcher: hide the NVIDIA card from both.
+hide=""
+for link in /dev/dri/by-path/pci-0000:01:00.0-*; do [ -e "$link" ] && hide="$hide --bind /dev/null $(readlink -f "$link")"; done
+export VK_LOADER_DRIVERS_SELECT="*intel*" VK_LOADER_LAYERS_DISABLE="~implicit~"
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_XKB_DEFAULT_KEYMAP=1 XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-fr}"
+bwrap --dev-bind / / $hide -- dbus-run-session -- sh -c '
+  kwin_wayland --virtual --width 1920 --height 1080 --socket private-0 --no-lockscreen --no-global-shortcuts >"$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
+  kwin=$!
+  i=0; while [ ! -S "$XDG_RUNTIME_DIR/private-0" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+  sleep 0.5
+  WAYLAND_DISPLAY=private-0 "$@" >"$OUT" 2>&1; code=$?
+  [ -z "$KWIN_LOG" ] || cp "$XDG_RUNTIME_DIR/kwin.log" "$KWIN_LOG"; kill $kwin; wait $kwin 2>/dev/null; exit $code' sh "$@"
