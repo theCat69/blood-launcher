@@ -109,14 +109,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 priv fn draw_search(s: State, mut v: ui.View<Msg>) {
     let box = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
     // Without a colour the field shows its hint in the muted one.
-    let field = ui.Style { font: ui.Font.sized(21.0, REGULAR), caret_ink: .Some(ink(YELLOW)), pad: ui.Insets.xy(0.0, 11.0) }
+    let field = ui.Style { font: ui.Font.sized(17.0, REGULAR), caret_ink: .Some(ink(YELLOW)), pad: ui.Insets.xy(0.0, 14.0) }
     if s.query != "" { field.color = .Some(ink(BRIGHT)) }
     let field_style = v.style(field)
     v.row("search", ui.Box { align: .Center, gap: 14.0, style: box }) { mut v =>
         v.canvas("lens", ui.Size { w: 22.0, h: 22.0 }) { mut c, _ =>
-            let stroke = ui.canvas.StrokeStyle { width: 2.0, ink: ink(MUTED), caps: ui.CAP_ROUND }
-            c.arc(ui.canvas.Pt.new(9.5, 9.5), 6.5, 0.0, 6.2832, stroke)
-            c.line(ui.canvas.Pt.new(14.4, 14.4), ui.canvas.Pt.new(19.0, 19.0), stroke)
+            let stroke = ui.canvas.StrokeStyle { width: 1.75, ink: ink(MUTED), caps: ui.CAP_ROUND }
+            c.arc(ui.canvas.Pt.new(10.0, 10.0), 5.5, 0.0, 6.2832, stroke)
+            c.line(ui.canvas.Pt.new(14.1, 14.1), ui.canvas.Pt.new(18.0, 18.0), stroke)
         }
         v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: field_style }) { move text => .Query(text) }
         v.on_key(.Up, ui.Mods {}, .Up)
