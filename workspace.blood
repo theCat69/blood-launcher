@@ -1,0 +1,6 @@
+/// `vendor/` holds Blood's own `ui` package and what it needs, copied from the v0.0.28 tag.
+/// Fetched packages may only use headers from system folders, and wgpu-native is in the home folder.
+Workspace {
+    members: [".", "vendor/pkg/**"]
+    toolchain: "0.0.28"
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Builds the slim wgpu-native: only Vulkan, and small memory blocks instead of 192 MB up front.
+set -eu
+dir="$HOME/.cache/blood-launcher-build/wgpu-native"
+[ -d "$dir" ] || git clone --depth 1 --branch v29.0.1.1 --recurse-submodules --shallow-submodules https://github.com/gfx-rs/wgpu-native "$dir"
+cd "$dir"
+sed -i 's|memory_hints: Default::default(),|memory_hints: wgt::MemoryHints::MemoryUsage,|' src/conv.rs
+LIBCLANG_PATH=/usr/lib/llvm-21/lib cargo build --release --locked --no-default-features --features wgsl,vulkan
+mkdir -p "$HOME/.local/wgpu-native/lib"
+cp target/release/libwgpu_native.so "$HOME/.local/wgpu-native/lib/"
