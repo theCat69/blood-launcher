@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""Enlarges part of a picture: tools/crop IN.png OUT.png X Y W H ZOOM [GAIN]. GAIN brightens dark parts."""
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, GLib
+x, y, w, h, zoom = map(int, sys.argv[3:8])
+gain = float(sys.argv[8]) if len(sys.argv) > 8 else 1
+p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1]).new_subpixbuf(x, y, w, h).copy()
+n, stride = p.get_n_channels(), p.get_rowstride()
+d = bytearray(p.get_pixels())
+if gain != 1:
+    d = bytearray(min(255, int(b * gain)) if i % stride % n < 3 else b for i, b in enumerate(d))
+q = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(d)), 0, n == 4, 8, w, h, stride)
+q.scale_simple(w * zoom, h * zoom, GdkPixbuf.InterpType.NEAREST).savev(sys.argv[2], "png", [], [])

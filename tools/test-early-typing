@@ -1,0 +1,10 @@
+#!/bin/sh
+# Types "zz" soon after the first frame and prints what arrived. Run it through tools/private-kwin.
+B=$(cd "$(dirname "$0")/../build" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export LAUNCHER_LOG=1; sleep 1.5
+for r in 1 2 3 4 5 6; do for w in 0 20 50 100 200; do
+  "$B/launcher" 2>"$T/log" & p=$!
+  i=0; while ! grep -q ^shown "$T/log" && [ $i -lt 500 ]; do sleep 0.005; i=$((i+1)); done
+  "$B/type-keys" w$w 17 17 w250 1; wait $p
+  echo "wait $w: $(grep -o 'query=[^ ]*' "$T/log")"
+done; done
