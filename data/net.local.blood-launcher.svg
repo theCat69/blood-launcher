@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Blood Launcher: a drop of blood taking off</title>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#504945"/><stop offset="1" stop-color="#1d2021"/>
+    </linearGradient>
+    <linearGradient id="blood" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#ff6a50"/><stop offset="0.5" stop-color="#e5301f"/><stop offset="1" stop-color="#b01410"/>
+    </linearGradient>
+    <linearGradient id="fire" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf1c7"/><stop offset="0.4" stop-color="#fabd2f"/><stop offset="1" stop-color="#fe8019"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#night)"/>
+  <rect x="7" y="7" width="114" height="114" rx="27" fill="none" stroke="#fbf1c7" stroke-opacity="0.12" stroke-width="2"/>
+  <path d="M53 88 C53 99 59 106 64 114 C69 106 75 99 75 88 Z" fill="url(#fire)"/>
+  <path d="M40 66 C29 74 25 86 28 101 C34 94 41 91 50 90 Z M88 66 C99 74 103 86 100 101 C94 94 87 91 78 90 Z" fill="#8f0f0c"/>
+  <path d="M64 15 C70 27 91 47 91 67 A27 27 0 0 1 37 67 C37 47 58 27 64 15 Z" fill="url(#blood)"/>
+  <path d="M44 67 C44 56 51 45 57 37" fill="none" stroke="#fff" stroke-opacity="0.4" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="64" cy="66" r="11" fill="#282828" stroke="#fbf1c7" stroke-width="5"/>
+</svg>

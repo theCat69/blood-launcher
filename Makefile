@@ -5,6 +5,8 @@ export BLOOD_CC := clang-21
 DIR := $(HOME)/.local/share/blood-launcher
 APPS := $(HOME)/.local/share/applications
 ENTRY := net.local.blood-launcher.desktop
+ICONS := $(HOME)/.local/share/icons/hicolor/scalable/apps
+ICON := net.local.blood-launcher.svg
 SOURCES := $(wildcard *.blood) package.lock
 
 all: build/launcher build/render-icons build/fonts
@@ -35,14 +37,15 @@ build/type-keys: tools/type-keys.c tools/fake-input.xml
 	gcc -Wall -Ibuild tools/type-keys.c build/fake-input.c -lwayland-client -o $@
 
 install: all
-	mkdir -p $(DIR)/fonts $(APPS)
+	mkdir -p $(DIR)/fonts $(APPS) $(ICONS)
 	install -m 755 build/launcher build/render-icons $(DIR)/
 	install -m 644 fonts/* $(DIR)/fonts/
+	install -m 644 data/$(ICON) $(ICONS)/
 	sed 's|@DIR@|$(DIR)|' data/$(ENTRY) > $(APPS)/$(ENTRY)
 	kbuildsycoca6
 
 uninstall:
-	rm -rf $(DIR) $(APPS)/$(ENTRY) $(HOME)/.cache/blood-launcher $(HOME)/.local/state/blood-launcher
+	rm -rf $(DIR) $(APPS)/$(ENTRY) $(ICONS)/$(ICON) $(HOME)/.cache/blood-launcher $(HOME)/.local/state/blood-launcher
 	kbuildsycoca6
 
 .PHONY: all test check-desktop install uninstall

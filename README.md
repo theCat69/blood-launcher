@@ -1,3 +1,5 @@
+<img src="data/net.local.blood-launcher.svg" width="128" alt="A drop of blood taking off like a rocket">
+
 # Blood Launcher
 
 > [!WARNING]
