@@ -1,24 +1,31 @@
 /// The panel: state, drawing and updates. No window or system access here.
 namespace launcher
 
+/// Rows shown at once. The list scrolls when there are more results.
 pub const ROWS: u64 = 8
 priv const ROW_H: f32 = 52.0
-
-priv const NAMES: [str; 8] = [
-    "Firefox", "Dolphin", "Ghostty", "Éditeur de texte", "Paramètres système", "Visual Studio Code", "Spotify", "Calculatrice",
-]
-priv const NOTES: [str; 8] = [
-    "Navigateur web", "Gestionnaire de fichiers", "Terminal", "Écrire et modifier du texte",
-    "Configurer l'ordinateur", "Éditeur de code", "Musique", "Faire des calculs",
-]
 
 @derive(Eq, Show)
 pub enum Msg { Query(str), Up, Down, Pick(u64), Open, Close, Ignore }
 
 pub struct State {
+    pub apps: Vec<App>
+    pub uses: Map<str, Use>
+    /// Seconds since 1970, when the panel opened.
+    pub now: i64
     pub query: str = ""
+    /// Results, as indexes into `apps`.
+    pub hits: Vec<u64> = []
+    /// Positions in `hits`: the selected result and the first one shown.
     pub selected: u64 = 0
-    pub icons: Vec<ui.ImageId> = []
+    pub top: u64 = 0
+    /// The app to start, as an index into `apps`.
+    pub chosen: Option<u64> = .None
+}
+
+pub fn State.open(move apps: Vec<App>, move uses: Map<str, Use>, now: i64) -> State {
+    let hits = search(apps, uses, "", now)
+    State { apps, uses, now, hits }
 }
 
 priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -32,15 +39,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         border_w: 1.0, border: .Some(ink(0x504945)), pad: ui.Insets.all(10.0)
         shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: 0.5, fade_enter: true
     })
-    let search = v.style(ui.Style {
+    let search_box = v.style(ui.Style {
         font: ui.Font.sized(22.0, ui.FACE_REGULAR), color: .Some(ink(0xFBF1C7))
         caret_ink: .Some(ink(0xFABD2F)), pad: ui.Insets.xy(12.0, 10.0)
     })
     let line = v.style(ui.Style { bg: .Some(ink(0x3C3836)) })
     let mark = v.style(ui.Style { bg: .Some(ink(0x504945)), radius: 10.0, corners: .Squircle })
-    let row = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
-    let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(ink(0xEBDBB2)) })
-    let note = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
     v.stack("root", ui.Box { h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, .Close)
         v.rect("dim", ui.Box { h: .Fill, style: dim })
@@ -48,28 +52,21 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.col("card", ui.Box { w: .Fixed { pt: 640.0 }, gap: 8.0, style: card }) { mut v =>
                 v.on_click(.Ignore)
-                v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: search }) { move text => .Query(text) }
+                v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: search_box }) { move text => .Query(text) }
                 v.on_key(.Up, ui.Mods {}, .Up)
                 v.on_key(.Down, ui.Mods {}, .Down)
                 v.on_key(.Enter, ui.Mods {}, .Open)
                 v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
-                let at = v.spring("mark", s.selected.to_f32() * ROW_H, motion.SWIFT)
+                let at = v.spring("mark", (s.selected - s.top).to_f32() * ROW_H, motion.SWIFT)
                 v.stack("list", ui.Box { h: .Fixed { pt: ROW_H * ROWS.to_f32() } }) { mut v =>
-                    v.col("under", ui.Box {}) { mut v =>
-                        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: at })
-                        v.rect("mark", ui.Box { h: .Fixed { pt: ROW_H }, style: mark })
-                    }
-                    v.col("rows", ui.Box {}) { mut v =>
-                        for i in 0..ROWS {
-                            v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, align: .Center, gap: 14.0, style: row }) { mut v =>
-                                v.on_click(.Pick(i))
-                                if i < s.icons.len() { v.image("icon", ui.Size { w: 32.0, h: 32.0 }, s.icons[i]) }
-                                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                                    v.text("name", NAMES[i], name)
-                                    v.text("note", NOTES[i], note)
-                                }
-                            }
+                    if s.hits.len() == 0 {
+                        draw_empty(mut v)
+                    } else {
+                        v.col("under", ui.Box {}) { mut v =>
+                            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: at })
+                            v.rect("mark", ui.Box { h: .Fixed { pt: ROW_H }, style: mark })
                         }
+                        draw_rows(s, mut v)
                     }
                 }
             }
@@ -77,13 +74,62 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn draw_empty(mut v: ui.View<Msg>) {
+    let muted = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.text("none", "Aucune application trouvée", muted)
+    }
+}
+
+priv fn draw_rows(s: State, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(ink(0xEBDBB2)) })
+    let note = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
+    let tile = v.style(ui.Style { bg: .Some(ink(0x665C54)), radius: 8.0, corners: .Squircle })
+    let letter = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(ink(0xFBF1C7)) })
+    v.col("rows", ui.Box {}) { mut v =>
+        for i in s.top..std.num.min(s.top + ROWS, s.hits.len()) {
+            let app = s.apps[s.hits[i]]
+            v.row_ix(i - s.top, ui.Box { h: .Fixed { pt: ROW_H }, align: .Center, gap: 14.0, style: row }) { mut v =>
+                v.on_click(.Pick(i))
+                // Stands in for the icon until icons are loaded.
+                v.col("tile", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                    v.text("letter", first_letter(app.name), letter)
+                }
+                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("name", app.name, name)
+                    if app.note != "" { v.text("note", app.note, note) }
+                }
+            }
+        }
+    }
+}
+
+priv fn first_letter(s: str) -> str {
+    let end: u64 = 1
+    while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+    if s.is_empty() { "" } else { s[0..end].clone() }
+}
+
+/// Moves the selection to `to` and scrolls just enough to show it.
+priv fn select(mut s: State, to: u64) {
+    s.selected = to
+    if to < s.top { s.top = to }
+    if to >= s.top + ROWS { s.top = to + 1 - ROWS }
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let count = s.hits.len()
     match move msg {
-        .Query(text) => { s.query = text; s.selected = 0 }
-        .Up => s.selected = if s.selected == 0 { ROWS - 1 } else { s.selected - 1 }
-        .Down => s.selected = (s.selected + 1) % ROWS
-        .Pick(i) => { s.selected = i; cmds.quit() }
-        .Open => cmds.quit()
+        .Query(text) => {
+            s.hits = search(s.apps, s.uses, text, s.now)
+            s.query = text
+            select(mut s, 0)
+        }
+        .Up => if count > 0 { select(mut s, if s.selected == 0 { count - 1 } else { s.selected - 1 }) }
+        .Down => if count > 0 { select(mut s, (s.selected + 1) % count) }
+        .Pick(i) => if i < count { s.chosen = .Some(s.hits[i]); cmds.quit() }
+        .Open => if s.selected < count { s.chosen = .Some(s.hits[s.selected]); cmds.quit() }
         .Close => cmds.quit()
         .Ignore => {}
     }

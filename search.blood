@@ -1,0 +1,101 @@
+/// Finds and ranks applications.
+namespace launcher
+
+/// How often an app was started. Old starts count less: half after two weeks.
+@derive(Copy)
+pub struct Use { pub score: f64, pub at: i64 }
+
+priv const HALF_LIFE_S: f64 = 1209600.0
+
+pub fn Use.now(u: Use, now: i64) -> f64 {
+    let age = if now > u.at { (now - u.at).to_f64() } else { 0.0 }
+    u.score * std.f64.exp2(-age / HALF_LIFE_S)
+}
+
+/// How well `term` (folded) finds the app, or `None`.
+priv fn term_score(app: App, term: str, mut m: fuzzy.Matcher) -> Option<i64> {
+    if app.key == term { return .Some(5000) }
+    if app.key.starts_with(term) { return .Some(4000) }
+    let initials = ""
+    for w in words_of(app.key) {
+        if w.starts_with(term) { return .Some(3000) }
+        for c in w.chars() { initials.push_char(c); break }
+    }
+    if term.len() > 1 && initials.starts_with(term) { return .Some(2500) }
+    if app.key.contains(term) { return .Some(2000) }
+    for w in app.words { if w.starts_with(term) { return .Some(1500) } }
+    // Shorter terms would find nearly everything.
+    if term.len() < 3 { return .None }
+    let .Some(score) = m.score_only(std.bytes.of_str(term), std.bytes.of_str(app.key)) else { return .None }
+    .Some(500 + std.num.clamp(score, 0, 400))
+}
+
+@derive(Copy)
+priv struct Hit { index: u64, score: f64 }
+
+/// Indexes into `apps`, the best first. Every word of `query` must match.
+/// An empty query lists all apps, the most used first.
+pub fn search(apps: Vec<App>, uses: Map<str, Use>, query: str, now: i64) -> Vec<u64> {
+    let terms: Vec<str> = []
+    for t in fold(query).split(" ") { if t != "" { terms.push(t.clone()) } }
+    let m = fuzzy.Matcher.new(.Sensitive)
+    let hits: Vec<Hit> = []
+    for i in 0..apps.len() {
+        let total: i64 = 0
+        let ok = true
+        for t in terms {
+            if term_score(apps[i], t, mut m) is .Some(score) { total += score } else { ok = false; break }
+        }
+        if !ok { continue }
+        let used = match uses.lookup(apps[i].id) { .Some(u) => u.now(now), .None => 0.0 }
+        let base = if terms.len() == 0 { 0.0 } else { total.to_f64() / terms.len().to_f64() }
+        // Stays below 900, so a habit never beats a clearly better match.
+        hits.push(Hit { index: i, score: base + 900.0 * used / (used + 3.0) })
+    }
+    // `apps` is sorted by name and this sort is stable, so equal scores stay in that order.
+    hits.sort_by { a, b => if b.score > a.score { .Greater } else if b.score < a.score { .Less } else { .Equal } }
+    let out: Vec<u64> = []
+    for h in hits { out.push(h.index) }
+    out
+}
+
+/// The usage file: one `score time id` line per app.
+pub fn parse_uses(text: str) -> Map<str, Use> {
+    let out = Map.new<str, Use>()
+    for line in text.lines() {
+        let p = line.split(" ")
+        if p.len() != 3 { continue }
+        let score = std.num.parse_f64(p[0]) catch { std.Malformed { .. } => continue }
+        let at = std.num.parse_i64(p[1]) catch { std.Malformed { .. } => continue, std.Overflow => continue }
+        out.insert(p[2].clone(), Use { score, at })
+    }
+    out
+}
+
+pub fn show_uses(uses: Map<str, Use>) -> str {
+    let out = ""
+    uses.for_each { id, u => out.push("${u.score} ${u.at} ${id}\n") }
+    out
+}
+
+pub fn uses_path() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    std.path.join(if state == "" { "${home}/.local/state" } else { state }, "blood-launcher/uses")
+}
+
+pub fn load_uses() -> Map<str, Use> needs { std.sys.Env, std.sys.Fs } {
+    // There is no file before the first start.
+    parse_uses(std.sys.Fs.read_text(uses_path()) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" })
+}
+
+/// Counts one more start of `id`.
+pub fn record_use(mut uses: Map<str, Use>, id: str, now: i64) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let before = match uses.lookup(id) { .Some(u) => u.now(now), .None => 0.0 }
+    uses.insert(id.clone(), Use { score: before + 1.0, at: now })
+    let path = uses_path()
+    std.sys.Fs.make_dir_all(std.path.parent(path) catch { NotFound => return })?
+    // Written aside then renamed, so a crash never loses the history.
+    std.sys.write_text("${path}.new", show_uses(uses))?
+    std.sys.Fs.rename("${path}.new", path)?
+}

@@ -1,0 +1,47 @@
+/// Starts applications, and picks the GPU the panel itself uses.
+namespace launcher
+
+extern service CEnv {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
+}
+
+/// Graphics settings for this process only: apps such as games must not inherit them.
+priv const OWN_SETTINGS: [str; 2] = ["VK_LOADER_DRIVERS_SELECT", "VK_LOADER_LAYERS_DISABLE"]
+
+/// Draws on the Intel GPU when there is one: it starts much faster than waking NVIDIA.
+/// Overlays such as Steam's only slow the start down.
+pub fn use_fast_gpu() needs { CEnv, std.sys.Fs } {
+    if std.sys.Fs.exists("/usr/share/vulkan/icd.d/intel_icd.json") ?? false {
+        let _ = CEnv.setenv(c"VK_LOADER_DRIVERS_SELECT", c"*intel*", 1)
+    }
+    let _ = CEnv.setenv(c"VK_LOADER_LAYERS_DISABLE", c"~implicit~", 1)
+}
+
+/// This process's environment as `KEY=VALUE`, without its own graphics settings.
+pub fn app_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        // A variable that is not text cannot be passed on.
+        let key = e.key.to_str() catch { std.Malformed { .. } => continue }
+        let value = e.value.to_str() catch { std.Malformed { .. } => continue }
+        if key != OWN_SETTINGS[0] && key != OWN_SETTINGS[1] { out.push("${key}=${value}") }
+    }
+    out
+}
+
+/// Starts an app through KDE, which handles terminal, D-Bus, Flatpak and Snap apps.
+pub fn launch(id: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("kstart")
+    std.sys.arg(mut cmd, "--application")
+    std.sys.arg(mut cmd, id)
+    cmd.env = .Some(app_env())
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true
+    }
+    let child = std.sys.spawn_io(cmd, options)?
+    // It must outlive the launcher, which exits right away.
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(std.sys.IoDetachError { child, error }) => { std.sys.IoChild.abort(move child); fail error }
+    }
+}

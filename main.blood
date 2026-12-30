@@ -1,60 +1,47 @@
-/// `launcher once` shows the panel and exits when it closes. `launcher serve` keeps the window and
-/// sleeps on a socket between uses. `launcher toggle` wakes it, and `launcher stop` ends it.
-/// `--frames N` closes the panel by itself after N frames, for measurements.
-/// `launcher shot FILE` draws the panel to a PNG without a window.
+/// `launcher` shows the panel, starts the chosen app and exits. Starting it again while the panel
+/// is open closes the panel. `launcher list [WORDS]` prints the results instead.
+/// `launcher shot FILE [WORDS]` draws the panel to a PNG without a window.
+/// For tests, `launcher --frames N` closes the panel after N frames, and `LAUNCHER_LOG=1` prints
+/// what happens, with times in nanoseconds.
 namespace launcher
 
-priv fn socket_path(name: str) -> str needs { std.sys.Env } {
-    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
-    "${dir}/blood-launcher-${name}.sock"
+priv fn log(event: str) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if std.sys.Env.var("LAUNCHER_LOG") is .Some(_) { std.sys.Stdio.eprintln("${event} ${std.sys.Clock.now()}") }
 }
 
-/// Tells the running launcher to show, hide or stop. False when none is running.
-priv fn signal(path: str, word: str) -> bool needs { std.sys.Unix, std.sys.Net } {
-    let fd = std.sys.Unix.connect(path) catch { _ => return false }
-    std.sys.Net.send(fd, std.bytes.of_str(word)) catch { _ => {} }
+priv fn load_state() -> State needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    State.open(load_apps(), load_uses(), std.sys.Clock.wall().ns / 1_000_000_000)
+}
+
+/// Listens on `path`, or returns `None` after telling the launcher already there to close.
+priv fn claim(path: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Unix.connect(path)) is .Ok(fd) {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    // Left behind by a launcher that was killed, if it is there at all.
+    let _ = try std.sys.Fs.remove(path)
+    let listener = std.sys.Unix.listen_with_mode(path, 4, 0o600)?
+    std.sys.Net.set_nonblocking(listener, true) catch { e => { std.sys.Net.close_quiet(move listener); fail e } }
+    .Some(move listener)
+}
+
+priv fn asked_to_close(listener: std.os.Fd) -> bool needs { std.sys.Unix, std.sys.Net } {
+    // No connection waiting is the normal case.
+    let fd = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return false }
     std.sys.Net.close_quiet(move fd)
     true
 }
 
-/// The next request on `listener`, or `None` when it has none and does not block.
-priv fn next_request(listener: std.os.Fd) -> Option<str> needs { std.sys.Unix, std.sys.Net } {
-    let fd = std.sys.Unix.accept(listener) catch { _ => return .None }
-    let into = std.bytes.Bytes.new()
-    let _ = std.sys.Net.recv(fd, mut into) catch { _ => 0 }
-    std.sys.Net.close_quiet(move fd)
-    .Some(into.to_str() catch { _ => "" })
-}
-
-/// A rounded test icon with straight RGBA pixels.
-priv fn test_icon(n: u64) -> Vec<u8> {
-    let tints: [[u8; 3]; 4] = [[251, 73, 52], [184, 187, 38], [131, 165, 152], [250, 189, 47]]
-    let px: Vec<u8> = []
-    for y in 0..64u64 {
-        for x in 0..64u64 {
-            let dx = x.to_f32() - 31.5
-            let dy = y.to_f32() - 31.5
-            for c in 0..3u64 { px.push(tints[n % 4][c]) }
-            px.push(if dx * dx + dy * dy < 900.0 { 255 } else { 0 })
-        }
-    }
-    px
-}
-
-priv fn log(event: str) needs { std.sys.Stdio, std.sys.Clock } {
-    let _ = std.sys.Stdio.eprintln("${event} ${std.sys.Clock.now()}")
-}
-
-priv fn open_window(start_hidden: bool) -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
-    ui.Window.open_layer(1920.0, 1080.0, "launcher", .Dark, .FloatingPanel { start_hidden, focus: .Activating }, ui.WaylandOptions {
+priv fn open_window() -> ui.Window needs { ui.WindowHost, ui.WaylandHost } {
+    ui.Window.open_layer(1920.0, 1080.0, "launcher", .Dark, .FloatingPanel { focus: .Activating }, ui.WaylandOptions {
         layer: .Some(.Overlay), top: .Some(0), right: .Some(0), bottom: .Some(0), left: .Some(0)
         exclusive_zone: -1, keyboard: .Exclusive
     })
 }
 
-/// Runs the panel until it closes, or until another request arrives on `listener`. A new scene each time gives a clean search field.
-priv fn show(mut sh: ui.Window, icons: Vec<ui.ImageId>, listener: std.os.Fd, frames: u64) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net } {
-    let s = State { icons: icons.clone() }
+/// Runs the panel until it closes, or until another launcher starts.
+priv fn show(mut sh: ui.Window, mut s: State, listener: std.os.Fd, frames: u64) needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net } {
     let w = ui.Scene.open<Msg>(128, 1920.0, 1080.0)
     let text = ui.OutlineText {}
     let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -71,23 +58,22 @@ priv fn show(mut sh: ui.Window, icons: Vec<ui.ImageId>, listener: std.os.Fd, fra
                 w.input_with(mut s, .Focus { id: field_id() }, draw, on)
             }
         }
-        if frames > 0 && drawn >= frames { break }
-        if frames > 0 { w.invalidate() }
+        if frames > 0 {
+            if drawn >= frames { break }
+            w.invalidate()
+        }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 16)
         open = sh.poll_inputs_with(if frames > 0 { 1 } else { 100 }, mut into, mut w, mut s, text, draw, on)
-        if next_request(listener) is .Some(_) { open = false }
+        if asked_to_close(listener) { open = false }
     }
-    if s.query != "" { log("query=${s.query} selected=${s.selected}") }
-    log("closed")
+    log("closed query=${s.query}")
 }
 
 /// Draws the settled panel off-screen and saves it as a PNG.
-priv fn render(file: str) -> bool needs { ui.WindowHost } {
+priv fn render(mut s: State, file: str) -> bool needs { ui.WindowHost } {
     let sh = ui.Window.open(1920.0, 1080.0, "launcher", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
     defer sh.close()
-    let s = State {}
-    for i in 0..ROWS { s.icons.push(sh.upload_image(test_icon(i), 64, 64)) }
     let w = ui.Scene.open<Msg>(128, 1920.0, 1080.0)
     w.prefer(.Instant)
     for _ in 0..4u64 {
@@ -99,43 +85,53 @@ priv fn render(file: str) -> bool needs { ui.WindowHost } {
     sh.screenshot(file)
 }
 
+priv fn set_query(mut s: State, query: str) {
+    s.hits = search(s.apps, s.uses, query, s.now)
+    s.query = query.clone()
+}
+
+/// Opens the panel, then starts what was chosen. Returns the exit code.
+priv fn run_panel(frames: u64) -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Host } fails { std.sys.IoError } {
+    let path = std.path.join(std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp", "blood-launcher.sock")
+    let .Some(listener) = claim(path)? else { return 0 }
+    defer { std.sys.Net.close_quiet(move listener); let _ = try std.sys.Fs.remove(path) }
+    let s = load_state()
+    log("loaded ${s.apps.len()} apps")
+    let sh = open_window()
+    if !sh.is_open() { return 2 }
+    log("window")
+    show(mut sh, mut s, listener, frames)
+    sh.close()
+    if s.chosen is .Some(i) {
+        let id = s.apps[i].id.clone()
+        launch(id)?
+        record_use(mut s.uses, id, s.now)?
+        log("launched ${id}")
+    }
+    0
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost } {
+    provide { std.sys.Host, ui.WindowHost, ui.WaylandHost, CEnv } {
         log("start")
+        use_fast_gpu()
         let args = std.os.args()
-        let mode = if args.len() > 0 { args[0].clone() } else { "once" }
-        let frames: u64 = if args.len() > 2 && args[1] == "--frames" { std.num.parse_u64(args[2]) ?? 0 } else { 0 }
-        if mode == "shot" && args.len() > 1 { return if render(args[1]) { 0 } else { 4 } }
-        let path = socket_path(if mode == "once" { "once" } else { "serve" })
-        if mode == "toggle" || mode == "stop" { return if signal(path, mode) { 0 } else { 1 } }
-        // A second start closes the panel that is already open.
-        if signal(path, "toggle") { return 0 }
-        std.sys.Fs.remove(path) catch { _ => {} }
-        let listener = std.sys.Unix.listen_with_mode(path, 8, 0o600) catch { _ => return 3 }
-        defer { std.sys.Net.close_quiet(move listener); std.sys.Fs.remove(path) catch { _ => {} } }
-        let serve = mode == "serve"
-        let sh = open_window(serve)
-        if !sh.is_open() { return 2 }
-        defer sh.close()
-        log(if sh.uses_layer_shell() { "layer-window" } else { "plain-window" })
-        let icons: Vec<ui.ImageId> = []
-        for i in 0..ROWS { icons.push(sh.upload_image(test_icon(i), 64, 64)) }
-        std.sys.Net.set_nonblocking(listener, !serve) catch { _ => return 3 }
-        if !serve {
-            show(mut sh, icons, listener, frames)
+        let mode = if args.len() > 0 { args[0].clone() } else { "" }
+        let rest = args.len() > 1
+        if mode == "list" {
+            let s = load_state()
+            if rest { set_query(mut s, args[1]) }
+            for i in s.hits { let _ = try std.sys.Stdio.write_out("${s.apps[i].name}\t${s.apps[i].id}\t${s.apps[i].icon}\n") }
             return 0
         }
-        log("ready")
-        loop {
-            // Asleep here: no timer, no polling.
-            let .Some(word) = next_request(listener) else { continue }
-            if word == "stop" { return 0 }
-            log("woken")
-            sh.set_visible(true)
-            std.sys.Net.set_nonblocking(listener, true) catch { _ => return 3 }
-            show(mut sh, icons, listener, frames)
-            sh.set_visible(false)
-            std.sys.Net.set_nonblocking(listener, false) catch { _ => return 3 }
+        if mode == "shot" && rest {
+            let s = load_state()
+            if args.len() > 2 { set_query(mut s, args[2]) }
+            return if render(mut s, args[1]) { 0 } else { 4 }
+        }
+        let frames: u64 = if mode == "--frames" && rest { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+        try { run_panel(frames)? } catch {
+            std.sys.IoError { kind, path, .. } => { std.sys.Stdio.eprintln("launcher: ${kind} ${path}"); 5 }
         }
     }
 }

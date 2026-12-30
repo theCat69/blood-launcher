@@ -1,0 +1,151 @@
+namespace launcher
+
+priv const FIREFOX: str = """
+[Desktop Entry]
+Type=Application
+Name=Firefox Web Browser
+Name[fr]=Navigateur Web Firefox
+Name[fr_CA]=Fureteur Firefox
+GenericName=Web Browser
+GenericName[fr]=Navigateur
+Keywords=Internet;WWW;
+Icon=firefox
+Exec=/usr/lib/firefox/firefox %u
+
+[Desktop Action new-window]
+Name=New Window
+Exec=firefox --new-window
+"""
+
+priv fn app(id: str, name: str, words: Vec<str>) -> App {
+    App { id: id.clone(), name: name.clone(), note: "", icon: "", key: fold(name), words: words.clone() }
+}
+
+priv fn samples() -> Vec<App> {
+    [
+        app("calc", "Calculatrice", ["calculator"])
+        app("editor", "Éditeur de texte", ["text", "kate"])
+        app("files", "Fichiers", ["dolphin"])
+        app("firefox", "Firefox", ["browser", "web"])
+        app("code", "Visual Studio Code", ["programming"])
+    ]
+}
+
+priv fn found(query: str) -> Vec<str> {
+    let apps = samples()
+    let out: Vec<str> = []
+    for i in search(apps, Map.new<str, Use>(), query, 0) { out.push(apps[i].id.clone()) }
+    out
+}
+
+test "folding removes accents and case" {
+    assert fold("Éditeur Œuvre ÇA où") == "editeur oeuvre ca ou"
+    assert words_of("text-editor (gtk) c++") == ["text", "editor", "gtk", "c++"]
+}
+
+test "names come in the user's language, and English still finds the app" {
+    let .Some(e) = parse_entry("firefox", FIREFOX, "fr_FR") else { assert false; return }
+    assert e.app.name == "Navigateur Web Firefox"
+    assert e.app.note == "Navigateur"
+    assert e.app.icon == "firefox"
+    assert e.app.words.contains("browser") && e.app.words.contains("internet") && e.app.words.contains("firefox")
+    let .Some(ca) = parse_entry("firefox", FIREFOX, "fr_CA") else { assert false; return }
+    assert ca.app.name == "Fureteur Firefox"
+    let .Some(de) = parse_entry("firefox", FIREFOX, "de_DE") else { assert false; return }
+    assert de.app.name == "Firefox Web Browser"
+}
+
+test "hidden files and other desktops are skipped" {
+    let base = "[Desktop Entry]\nType=Application\nName=A\nExec=a\n"
+    assert parse_entry("a", base, "") is .Some(_)
+    for extra in ["NoDisplay=true", "Hidden=true", "OnlyShowIn=GNOME;Unity;", "NotShowIn=KDE;"] {
+        assert parse_entry("a", "${base}${extra}\n", "") is .None
+    }
+    assert parse_entry("a", "${base}OnlyShowIn=GNOME;KDE;\n", "") is .Some(_)
+    assert parse_entry("a", "[Desktop Entry]\nType=Link\nName=A\nURL=x\n", "") is .None
+}
+
+test "a user's file replaces the system's, even to hide it" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("XDG_DATA_DIRS", "/s"), ("LANG", "fr_FR.UTF-8")])?) } {
+        std.sys.Fs.make_dir_all("/h/.local/share/applications")?
+        std.sys.Fs.make_dir_all("/s/applications/kde")?
+        let entry = "[Desktop Entry]\nType=Application\nExec=x\nName="
+        std.sys.write_text("/s/applications/one.desktop", "${entry}System\n")?
+        std.sys.write_text("/s/applications/two.desktop", "${entry}Two\n")?
+        std.sys.write_text("/s/applications/kde/three.desktop", "${entry}Three\n")?
+        std.sys.write_text("/s/applications/four.desktop", "${entry}Four\nTryExec=missing\n")?
+        std.sys.write_text("/h/.local/share/applications/one.desktop", "${entry}Mine\n")?
+        std.sys.write_text("/h/.local/share/applications/two.desktop", "${entry}Two\nHidden=true\n")?
+        let apps = load_apps()
+        assert apps.len() == 2
+        assert apps[0].name == "Mine"
+        assert apps[1].id == "kde-three"
+    }
+}
+
+test "search ranks names over keywords" {
+    assert found("editeur") == ["editor"]
+    assert found("ÉDIT") == ["editor"]
+    assert found("vsc")[0] == "code"
+    assert found("code") == ["code"]
+    assert found("fi")[0] == "files"
+    assert found("dolphin") == ["files"]
+    assert found("texte ed") == ["editor"]
+    assert found("firfox") == ["firefox"]
+    assert found("zzz").is_empty()
+    assert found("").len() == 5
+}
+
+test "apps used often come first, and old habits fade" {
+    let apps = samples()
+    let day: i64 = 86400
+    let uses = Map.new<str, Use>()
+    uses.insert("firefox", Use { score: 5.0, at: 100 * day })
+    assert search(apps, uses, "", 100 * day)[0] == 3
+    assert search(apps, uses, "fi", 100 * day)[0] == 3
+    // A clearly better match still wins.
+    assert search(apps, uses, "fichiers", 100 * day)[0] == 2
+    let faded = Use { score: 8.0, at: 0 }.now(28 * day)
+    assert faded > 1.99 && faded < 2.01
+}
+
+test "usage survives a restart" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h")])?) } {
+        std.sys.Fs.make_dir_all("/h")?
+        let uses = load_uses()
+        assert uses.len() == 0
+        record_use(mut uses, "firefox", 1000)?
+        record_use(mut uses, "firefox", 1000)?
+        let again = load_uses()
+        let .Some(u) = again.lookup("firefox") else { assert false; return }
+        assert u.score == 2.0 && u.at == 1000
+    }
+}
+
+priv fn press(mut s: State, msgs: Vec<Msg>) {
+    let w = ui.Scene.open<Msg>(64, 1920.0, 1080.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: field_id() }, draw, on)
+    for m in msgs {
+        let key: ui.KeyIn = match m { .Up => .Up, .Down => .Down, _ => .Enter }
+        w.input_with(mut s, .Key { key }, draw, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+priv fn twelve() -> State {
+    let apps: Vec<App> = []
+    for i in 0..12u64 { apps.push(app("a${i}", "App ${10 + i}", [])) }
+    State.open(apps, Map.new<str, Use>(), 0)
+}
+
+test "arrows scroll, wrap around, and Enter picks" {
+    let s = twelve()
+    press(mut s, [.Down, .Down, .Down, .Down, .Down, .Down, .Down, .Down])
+    assert s.selected == 8 && s.top == 1
+    let t = twelve()
+    press(mut t, [.Up, .Open])
+    assert t.selected == 11 && t.top == 4
+    assert t.chosen == .Some(11)
+}

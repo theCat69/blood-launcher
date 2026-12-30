@@ -1,11 +1,13 @@
-/// App launcher for KDE Plasma. Step 1: a test panel that compares two ways to stay idle.
+/// App launcher for KDE Plasma. It starts fresh each time and leaves nothing running.
 Package {
     name: "launcher"
     version: "0.1.0"
     entry: "launcher.main"
     deps: [
+        Dep { name: "fuzzy", source: .Blood }
         Dep { name: "motion" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }
     ]
+    ffi: Ffi { symbols: ["setenv"] }
 }
