@@ -1,0 +1,91 @@
+/// The panel: state, drawing and updates. No window or system access here.
+namespace launcher
+
+pub const ROWS: u64 = 8
+priv const ROW_H: f32 = 52.0
+
+priv const NAMES: [str; 8] = [
+    "Firefox", "Dolphin", "Ghostty", "Éditeur de texte", "Paramètres système", "Visual Studio Code", "Spotify", "Calculatrice",
+]
+priv const NOTES: [str; 8] = [
+    "Navigateur web", "Gestionnaire de fichiers", "Terminal", "Écrire et modifier du texte",
+    "Configurer l'ordinateur", "Éditeur de code", "Musique", "Faire des calculs",
+]
+
+@derive(Eq, Show)
+pub enum Msg { Query(str), Up, Down, Pick(u64), Open, Close, Ignore }
+
+pub struct State {
+    pub query: str = ""
+    pub selected: u64 = 0
+    pub icons: Vec<ui.ImageId> = []
+}
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn field_id() -> ui.Id { ui.key("root").child("center").child("card").child("query") }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let dim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.32)), fade_enter: true })
+    let card = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x282828, 0.97)), radius: 18.0, corners: .Squircle
+        border_w: 1.0, border: .Some(ink(0x504945)), pad: ui.Insets.all(10.0)
+        shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: 0.5, fade_enter: true
+    })
+    let search = v.style(ui.Style {
+        font: ui.Font.sized(22.0, ui.FACE_REGULAR), color: .Some(ink(0xFBF1C7))
+        caret_ink: .Some(ink(0xFABD2F)), pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let line = v.style(ui.Style { bg: .Some(ink(0x3C3836)) })
+    let mark = v.style(ui.Style { bg: .Some(ink(0x504945)), radius: 10.0, corners: .Squircle })
+    let row = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0) })
+    let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(ink(0xEBDBB2)) })
+    let note = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(0xA89984)) })
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.rect("dim", ui.Box { h: .Fill, style: dim })
+        v.on_click(.Close)
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 640.0 }, gap: 8.0, style: card }) { mut v =>
+                v.on_click(.Ignore)
+                v.field("query", "Rechercher une application", s.query, ui.FieldSpec { h: .Fixed { pt: 50.0 }, style: search }) { move text => .Query(text) }
+                v.on_key(.Up, ui.Mods {}, .Up)
+                v.on_key(.Down, ui.Mods {}, .Down)
+                v.on_key(.Enter, ui.Mods {}, .Open)
+                v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+                let at = v.spring("mark", s.selected.to_f32() * ROW_H, motion.SWIFT)
+                v.stack("list", ui.Box { h: .Fixed { pt: ROW_H * ROWS.to_f32() } }) { mut v =>
+                    v.col("under", ui.Box {}) { mut v =>
+                        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: at })
+                        v.rect("mark", ui.Box { h: .Fixed { pt: ROW_H }, style: mark })
+                    }
+                    v.col("rows", ui.Box {}) { mut v =>
+                        for i in 0..ROWS {
+                            v.row_ix(i, ui.Box { h: .Fixed { pt: ROW_H }, align: .Center, gap: 14.0, style: row }) { mut v =>
+                                v.on_click(.Pick(i))
+                                if i < s.icons.len() { v.image("icon", ui.Size { w: 32.0, h: 32.0 }, s.icons[i]) }
+                                v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                                    v.text("name", NAMES[i], name)
+                                    v.text("note", NOTES[i], note)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Query(text) => { s.query = text; s.selected = 0 }
+        .Up => s.selected = if s.selected == 0 { ROWS - 1 } else { s.selected - 1 }
+        .Down => s.selected = (s.selected + 1) % ROWS
+        .Pick(i) => { s.selected = i; cmds.quit() }
+        .Open => cmds.quit()
+        .Close => cmds.quit()
+        .Ignore => {}
+    }
+    move cmds
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the launcher on the Intel GPU: tools/try once | serve | toggle | stop
+# These two settings must be removed again before the launcher starts an app (games need NVIDIA).
+export VK_LOADER_DRIVERS_SELECT="*intel*" VK_LOADER_LAYERS_DISABLE="~implicit~"
+exec "$(dirname "$0")/../build/launcher" "$@"
